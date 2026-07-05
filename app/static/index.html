@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>基于WebSocket+JWT的实时聊天室系统</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 14px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif; background:#e8ecf1; color:#222; height:100vh; display:flex; align-items:center; justify-content:center; }
+
+  /* ── Auth ── */
+  #auth-page { width:380px; background:#fff; border-radius:12px; box-shadow:0 4px 24px rgba(0,0,0,.12); padding:32px; }
+  #auth-page h1 { text-align:center; font-size:22px; margin-bottom:20px; color:#1a73e8; }
+  .auth-tabs { display:flex; margin-bottom:20px; border-bottom:2px solid #e0e0e0; }
+  .auth-tabs button { flex:1; border:none; background:none; padding:10px; font-size:15px; cursor:pointer; color:#888; font-weight:500; }
+  .auth-tabs button.active { color:#1a73e8; border-bottom:2px solid #1a73e8; margin-bottom:-2px; }
+  .auth-form { display:none; flex-direction:column; gap:14px; }
+  .auth-form.active { display:flex; }
+  .auth-form input { padding:10px 14px; border:1px solid #d0d5dd; border-radius:8px; font-size:14px; outline:none; }
+  .auth-form input:focus { border-color:#1a73e8; box-shadow:0 0 0 3px rgba(26,115,232,.15); }
+  .auth-form button { padding:10px; background:#1a73e8; color:#fff; border:none; border-radius:8px; font-size:15px; font-weight:600; cursor:pointer; }
+  .auth-form button:hover { background:#1557b0; }
+  .auth-error { color:#d93025; font-size:13px; text-align:center; min-height:18px; }
+
+  /* ── Chat layout ── */
+  #chat-page { display:none; width:960px; max-width:98vw; height:88vh; background:#fff; border-radius:12px; box-shadow:0 4px 24px rgba(0,0,0,.12); overflow:hidden; flex-direction:column; }
+  #chat-page.active { display:flex; }
+  .chat-header { display:flex; align-items:center; justify-content:space-between; padding:12px 20px; background:#1a73e8; color:#fff; flex-shrink:0; }
+  .chat-header h2 { font-size:16px; }
+  .chat-header .user-info { font-size:13px; display:flex; align-items:center; gap:12px; }
+  .chat-header button { background:rgba(255,255,255,.2); border:none; color:#fff; padding:4px 12px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .chat-header button:hover { background:rgba(255,255,255,.3); }
+
+  .chat-body { display:flex; flex:1; overflow:hidden; }
+  .chat-main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .chat-sidebar { width:210px; border-left:1px solid #e0e0e0; display:flex; flex-direction:column; flex-shrink:0; }
+
+  /* ── Public messages ── */
+  #messages { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:6px; }
+  .msg { padding:8px 12px; border-radius:8px; max-width:75%; line-height:1.4; word-break:break-word; }
+  .msg.public { background:#f0f4ff; align-self:flex-start; }
+  .msg.self { background:#e8f5e9; align-self:flex-end; }
+  .msg.system { background:transparent; align-self:center; font-size:12px; color:#888; }
+  .msg .sender { font-weight:600; font-size:12px; color:#1a73e8; }
+  .msg .time { font-size:11px; color:#999; margin-left:8px; }
+  .input-area { display:flex; gap:8px; padding:12px 16px; border-top:1px solid #e0e0e0; background:#fafafa; flex-shrink:0; }
+  .input-area input { flex:1; padding:9px 14px; border:1px solid #d0d5dd; border-radius:8px; font-size:14px; outline:none; }
+  .input-area input:focus { border-color:#1a73e8; }
+  .input-area button { padding:9px 20px; background:#1a73e8; color:#fff; border:none; border-radius:8px; cursor:pointer; font-size:14px; font-weight:600; }
+  .input-area button:hover { background:#1557b0; }
+
+  /* ── Sidebar ── */
+  .sidebar-header { padding:12px 14px; font-weight:600; font-size:13px; border-bottom:1px solid #e0e0e0; color:#555; }
+  #online-users { list-style:none; overflow-y:auto; padding:4px 0; flex:1; }
+  #online-users li { padding:8px 14px; cursor:pointer; font-size:13px; display:flex; align-items:center; gap:8px; transition:background .15s; }
+  #online-users li:hover { background:#f0f4ff; }
+  #online-users li .badge { margin-left:auto; background:#d93025; color:#fff; font-size:10px; border-radius:10px; padding:1px 6px; min-width:18px; text-align:center; }
+  .dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex-shrink:0; }
+  .dot-online { background:#34a853; }
+  .dot-offline { background:#ccc; }
+  .search-toggle { padding:8px 14px; border-top:1px solid #e0e0e0; text-align:center; flex-shrink:0; }
+  .search-toggle button { background:none; border:none; color:#1a73e8; cursor:pointer; font-size:13px; padding:4px 0; }
+  .search-toggle button:hover { text-decoration:underline; }
+
+  /* ── Private chat dialog ── */
+  #private-chat-overlay { display:none; position:fixed; top:0; left:0; right:0; bottom:0; z-index:200; }
+  #private-chat-overlay.active { display:block; }
+  .priv-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.3); }
+  .priv-dialog { position:absolute; right:40px; bottom:0; width:380px; height:520px; background:#fff; border-radius:12px 12px 0 0; box-shadow:0 -4px 24px rgba(0,0,0,.18); display:flex; flex-direction:column; }
+  .priv-header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:#1a73e8; color:#fff; border-radius:12px 12px 0 0; flex-shrink:0; }
+  .priv-header h3 { font-size:14px; }
+  .priv-header button { background:none; border:none; color:#fff; font-size:18px; cursor:pointer; padding:0 4px; }
+  .priv-messages { flex:1; overflow-y:auto; padding:12px 16px; display:flex; flex-direction:column; gap:6px; }
+  .priv-msg { padding:6px 10px; border-radius:8px; max-width:80%; line-height:1.4; word-break:break-word; font-size:13px; }
+  .priv-msg.incoming { background:#fef7e0; align-self:flex-start; border-left:3px solid #f9ab00; }
+  .priv-msg.outgoing { background:#e8f5e9; align-self:flex-end; }
+  .priv-msg .time { font-size:10px; color:#999; margin-left:6px; }
+  .priv-input-area { display:flex; gap:6px; padding:10px 12px; border-top:1px solid #e0e0e0; background:#fafafa; flex-shrink:0; }
+  .priv-input-area input { flex:1; padding:8px 12px; border:1px solid #d0d5dd; border-radius:8px; font-size:13px; outline:none; }
+  .priv-input-area input:focus { border-color:#1a73e8; }
+  .priv-input-area button { padding:8px 16px; background:#1a73e8; color:#fff; border:none; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
+
+  /* ── Search modal ── */
+  #search-modal { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,.4); align-items:center; justify-content:center; z-index:100; }
+  #search-modal.active { display:flex; }
+  .search-panel { background:#fff; border-radius:12px; padding:24px; width:520px; max-width:94vw; max-height:80vh; overflow-y:auto; box-shadow:0 8px 40px rgba(0,0,0,.2); }
+  .search-panel h3 { margin-bottom:14px; font-size:16px; }
+  .search-panel .row { display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap; }
+  .search-panel input, .search-panel select { padding:7px 10px; border:1px solid #d0d5dd; border-radius:6px; font-size:13px; flex:1; min-width:120px; }
+  .search-panel .actions { display:flex; gap:8px; margin-top:6px; }
+  .search-panel .actions button { padding:7px 16px; border:none; border-radius:6px; cursor:pointer; font-size:13px; }
+  .search-panel .actions .primary { background:#1a73e8; color:#fff; }
+  .search-panel .actions .secondary { background:#e0e0e0; color:#333; }
+  #search-results { margin-top:12px; max-height:300px; overflow-y:auto; }
+  #search-results .item { padding:6px 0; border-bottom:1px solid #f0f0f0; font-size:13px; }
+  ::-webkit-scrollbar { width:6px; }
+  ::-webkit-scrollbar-track { background:transparent; }
+  ::-webkit-scrollbar-thumb { background:#ccc; border-radius:3px; }
+
+  /* ── Groups section ── */
+  .groups-section { border-top:1px solid #e0e0e0; }
+  .groups-section .section-header { padding:10px 14px 4px; font-weight:600; font-size:13px; color:#555; }
+  #group-list { list-style:none; max-height:160px; overflow-y:auto; padding:2px 0; }
+  #group-list li { padding:7px 14px; cursor:pointer; font-size:13px; display:flex; align-items:center; gap:6px; transition:background .15s; }
+  #group-list li:hover { background:#f0f4ff; }
+  #group-list li.active { background:#e8f0fe; font-weight:600; color:#1a73e8; }
+  .group-actions { display:flex; gap:4px; padding:4px 10px 8px; }
+  .group-actions button { flex:1; padding:4px 6px; border:1px solid #d0d5dd; border-radius:6px; background:#fff; cursor:pointer; font-size:11px; color:#555; }
+  .group-actions button:hover { background:#f0f4ff; border-color:#1a73e8; color:#1a73e8; }
+
+  /* ── Modals ── */
+  .modal-overlay { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,.4); align-items:center; justify-content:center; z-index:150; }
+  .modal-overlay.active { display:flex; }
+  .modal-box { background:#fff; border-radius:12px; padding:24px; width:360px; max-width:94vw; box-shadow:0 8px 40px rgba(0,0,0,.2); }
+  .modal-box h3 { margin-bottom:14px; font-size:16px; }
+  .modal-box input, .modal-box select { width:100%; padding:8px 12px; border:1px solid #d0d5dd; border-radius:8px; font-size:14px; outline:none; box-sizing:border-box; }
+  .modal-box input:focus { border-color:#1a73e8; }
+  .modal-actions { display:flex; gap:8px; margin-top:16px; justify-content:flex-end; }
+  .modal-actions button { padding:8px 20px; border:none; border-radius:8px; cursor:pointer; font-size:13px; font-weight:600; }
+  .modal-actions .primary { background:#1a73e8; color:#fff; }
+  .modal-actions .primary:hover { background:#1557b0; }
+  .modal-actions .secondary { background:#e0e0e0; color:#333; }
+  .modal-actions .secondary:hover { background:#d0d0d0; }
+</style>
+</head>
+<body>
+
+<!-- ════ Auth ════ -->
+<div id="auth-page">
+  <h1>💬 基于WebSocket+JWT的实时聊天室系统</h1>
+  <div class="auth-tabs">
+    <button class="active" data-tab="login">登录</button>
+    <button data-tab="register">注册</button>
+  </div>
+  <form class="auth-form active" id="login-form">
+    <input type="email" placeholder="邮箱" id="login-email" required>
+    <input type="password" placeholder="密码" id="login-password" required>
+    <div class="auth-error" id="login-error"></div>
+    <button type="submit">登录</button>
+  </form>
+  <form class="auth-form" id="register-form">
+    <input type="text" placeholder="昵称（2-50 字符）" id="reg-nickname" required minlength="2">
+    <input type="email" placeholder="邮箱" id="reg-email" required>
+    <input type="password" placeholder="密码（至少 6 位）" id="reg-password" required minlength="6">
+    <div class="auth-error" id="reg-error"></div>
+    <button type="submit">注册</button>
+  </form>
+</div>
+
+<!-- ════ Chat ════ -->
+<div id="chat-page">
+  <div class="chat-header">
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button id="btn-back-public" style="display:none;background:none;border:none;color:#fff;cursor:pointer;font-size:18px;padding:0 4px;">←</button>
+      <h2 id="chat-title" style="font-size:16px;">💬 基于WebSocket+JWT的实时聊天室系统</h2>
+    </div>
+    <div class="user-info">
+      <span id="display-nickname"></span>
+      <button id="btn-logout">退出</button>
+    </div>
+  </div>
+  <div class="chat-body">
+    <div class="chat-main">
+      <div id="messages"></div>
+      <div class="input-area">
+        <input type="text" id="msg-input" placeholder="输入公聊消息..." autocomplete="off">
+        <button id="btn-send">发送</button>
+      </div>
+    </div>
+    <div class="chat-sidebar">
+      <div class="sidebar-header">在线用户 · 点击私聊</div>
+      <ul id="online-users"></ul>
+      <div class="search-toggle">
+        <button id="btn-search">🔍 搜索历史消息</button>
+      </div>
+      <div class="groups-section">
+        <div class="section-header">📁 群组</div>
+        <ul id="group-list"><li style="color:#999;font-size:12px;padding:14px;">暂无群组</li></ul>
+        <div class="group-actions">
+          <button id="btn-create-group">+ 创建</button>
+          <button id="btn-join-group">加入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ════ Private Chat Dialog ════ -->
+<div id="private-chat-overlay">
+  <div class="priv-backdrop" id="priv-backdrop"></div>
+  <div class="priv-dialog">
+    <div class="priv-header">
+      <h3 id="priv-title">私聊</h3>
+      <button id="priv-close">✕</button>
+    </div>
+    <div class="priv-messages" id="priv-messages"></div>
+    <div class="priv-input-area">
+      <input type="text" id="priv-input" placeholder="输入私聊消息..." autocomplete="off">
+      <button id="priv-send">发送</button>
+    </div>
+  </div>
+</div>
+
+<!-- ════ Search Modal ════ -->
+<div id="search-modal">
+  <div class="search-panel">
+    <h3>搜索历史消息</h3>
+    <div class="row">
+      <input type="text" placeholder="关键词" id="search-keyword">
+      <select id="search-sender"><option value="">全部发送者</option></select>
+    </div>
+    <div class="row">
+      <input type="date" id="search-start">
+      <input type="date" id="search-end">
+    </div>
+    <div class="actions">
+      <button class="primary" id="btn-search-exec">搜索</button>
+      <button class="secondary" id="btn-search-close">关闭</button>
+    </div>
+    <div id="search-results"></div>
+  </div>
+</div>
+
+<!-- ════ Create Group Modal ════ -->
+<div class="modal-overlay" id="create-group-modal">
+  <div class="modal-box">
+    <h3>创建群组</h3>
+    <input type="text" id="group-name-input" placeholder="群组名称" maxlength="50">
+    <div class="modal-actions">
+      <button class="primary" id="btn-create-group-confirm">创建</button>
+      <button class="secondary" id="btn-create-group-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ════ Join Group Modal ════ -->
+<div class="modal-overlay" id="join-group-modal">
+  <div class="modal-box">
+    <h3>加入群组</h3>
+    <input type="number" id="group-id-input" placeholder="群组 ID" min="1">
+    <div class="modal-actions">
+      <button class="primary" id="btn-join-group-confirm">加入</button>
+      <button class="secondary" id="btn-join-group-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════  State  ════════════════════════
+let token = localStorage.getItem("chat_token");
+let nickname = "";
+let userId = 0;
+let ws = null;
+let onlineUserMap = {};       // id → nickname
+let privateMessages = {};     // partnerId → [{sender_id, sender_nickname, content, created_at, ...}]
+let unreadCounts = {};        // partnerId → number
+let openPrivateChat = null;   // partnerId | null
+let allUsers = [];            // [{id, nickname}] — all registered users
+let onlineUserIds = new Set();
+
+// ════════════════════════  Group State ════════════════════════
+let currentGroupId = null;     // null → public chat, number → group chat
+let userGroups = [];           // [{id, name, creator_id, created_at}]
+let groupMessages = {};        // groupId → [messages]
+
+const qs = (s) => document.querySelector(s);
+const qsa = (s) => document.querySelectorAll(s);
+
+// ════════════════════════  Auth ════════════════════════
+qsa(".auth-tabs button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    qsa(".auth-tabs button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    qsa(".auth-form").forEach(f => f.classList.remove("active"));
+    document.getElementById(btn.dataset.tab + "-form").classList.add("active");
+  });
+});
+
+async function authFetch(url, body) {
+  const res = await fetch(url, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    // FastAPI 422 validation errors return detail as an array
+    const msg = Array.isArray(data.detail) ? data.detail.map(d => d.msg).join("; ") : data.detail;
+    throw new Error(msg || "Request failed");
+  }
+  return data;
+}
+
+qs("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = qs("#login-error"); errEl.textContent = "";
+  try {
+    const data = await authFetch("/api/login", { email: qs("#login-email").value.trim(), password: qs("#login-password").value });
+    token = data.access_token; localStorage.setItem("chat_token", token); await enterChat();
+  } catch (err) { errEl.textContent = err.message; }
+});
+
+qs("#register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = qs("#reg-error"); errEl.textContent = "";
+  try {
+    const data = await authFetch("/api/register", { nickname: qs("#reg-nickname").value.trim(), email: qs("#reg-email").value.trim(), password: qs("#reg-password").value });
+    token = data.access_token; localStorage.setItem("chat_token", token); await enterChat();
+  } catch (err) { errEl.textContent = err.message; }
+});
+
+qs("#btn-logout").addEventListener("click", logout);
+
+// ════════════════════════  Lifecycle ════════════════════════
+async function enterChat() {
+  const res = await fetch("/api/users/me", { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) { logout(); return; }
+  const me = await res.json();
+  nickname = me.nickname; userId = me.id;
+  qs("#display-nickname").textContent = nickname;
+  // fetch all registered users for the sidebar
+  try {
+    const r = await fetch("/api/users/all", { headers: { Authorization: `Bearer ${token}` } });
+    if (r.ok) allUsers = await r.json();
+  } catch (_) {}
+  await loadUserGroups();
+  qs("#auth-page").style.display = "none";
+  qs("#chat-page").classList.add("active");
+  connectWs();
+}
+
+function logout() {
+  if (ws) { ws.close(); ws = null; }
+  token = null; localStorage.removeItem("chat_token");
+  nickname = ""; userId = 0;
+  privateMessages = {}; unreadCounts = {}; openPrivateChat = null;
+  allUsers = []; onlineUserIds = new Set();
+  currentGroupId = null; userGroups = []; groupMessages = {};
+  qs("#auth-page").style.display = ""; qs("#chat-page").classList.remove("active");
+  qs("#messages").innerHTML = ""; qs("#online-users").innerHTML = "";
+  qsa(".auth-form input").forEach(i => i.value = "");
+  closePrivateChat();
+}
+
+// ════════════════════════  WebSocket ════════════════════════
+function connectWs() {
+  if (ws) ws.close();
+  ws = new WebSocket(`ws://${location.host}/ws?token=${token}`);
+  ws.onopen = () => console.log("WS connected");
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    switch (msg.type) {
+      case "public":      renderPublicMessage(msg.data); break;
+      case "private":     handleIncomingPrivate(msg.data); break;
+      case "group":       handleGroupMessage(msg.data); break;
+      case "system":      handleSystem(msg.data); break;
+      case "online_users": updateOnlineList(msg.data.users || []); break;
+    }
+  };
+  ws.onclose = () => { console.log("WS disconnected, reconnecting…"); setTimeout(connectWs, 3000); };
+  ws.onerror = () => ws.close();
+}
+
+// ════════════════════════  Public messages ════════════════════════
+function renderPublicMessage(data) {
+  const container = qs("#messages");
+  const el = document.createElement("div");
+  const isSelf = data.sender_id === userId;
+  const ts = data.created_at ? new Date(data.created_at).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit" }) : "";
+  el.className = "msg public" + (isSelf ? " self" : "");
+  const senderName = onlineUserMap[data.sender_id] || data.sender_nickname || `用户${data.sender_id}`;
+  el.innerHTML = `<span class="sender">${isSelf ? "我" : senderName}</span> ${escapeHtml(data.content)} <span class="time">${ts}</span>`;
+  container.appendChild(el);
+  container.scrollTop = container.scrollHeight;
+}
+
+// ════════════════════════  Private messages ════════════════════════
+function handleIncomingPrivate(data) {
+  const partnerId = data.sender_id === userId ? data.receiver_id : data.sender_id;
+  if (!partnerId) return;
+
+  // store
+  if (!privateMessages[partnerId]) privateMessages[partnerId] = [];
+  privateMessages[partnerId].push(data);
+
+  // if this dialog is open for this partner, render now
+  if (openPrivateChat === partnerId) {
+    renderPrivateMessage(data);
+  } else if (data.sender_id !== userId) {
+    // increment badge
+    unreadCounts[partnerId] = (unreadCounts[partnerId] || 0) + 1;
+    updateBadge(partnerId);
+  }
+}
+
+function renderPrivateMessage(data) {
+  const container = qs("#priv-messages");
+  const isSelf = data.sender_id === userId;
+  const ts = data.created_at ? new Date(data.created_at).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit" }) : "";
+  const el = document.createElement("div");
+  el.className = "priv-msg " + (isSelf ? "outgoing" : "incoming");
+  el.innerHTML = escapeHtml(data.content) + ` <span class="time">${ts}</span>`;
+  container.appendChild(el);
+  container.scrollTop = container.scrollHeight;
+}
+
+function updateBadge(partnerId) {
+  const li = document.querySelector(`#online-users li[data-uid="${partnerId}"]`);
+  const count = unreadCounts[partnerId] || 0;
+  if (!li) return;
+  let badge = li.querySelector(".badge");
+  if (!badge) {
+    badge = document.createElement("span");
+    badge.className = "badge";
+    li.appendChild(badge);
+  }
+  badge.textContent = count;
+  badge.style.display = count > 0 ? "" : "none";
+}
+
+function showPrivateChatDialog(partnerId) {
+  if (partnerId === userId) return;
+  openPrivateChat = partnerId;
+  const name = onlineUserMap[partnerId] || `用户${partnerId}`;
+  qs("#priv-title").textContent = `与 ${name} 的私聊`;
+
+  // clear badge
+  unreadCounts[partnerId] = 0;
+  updateBadge(partnerId);
+
+  // render messages
+  const container = qs("#priv-messages");
+  container.innerHTML = "";
+  const msgs = privateMessages[partnerId] || [];
+  msgs.forEach(m => renderPrivateMessage(m));
+
+  // show dialog
+  qs("#private-chat-overlay").classList.add("active");
+  qs("#priv-input").focus();
+}
+
+function closePrivateChat() {
+  openPrivateChat = null;
+  qs("#private-chat-overlay").classList.remove("active");
+}
+
+qs("#priv-close").addEventListener("click", closePrivateChat);
+qs("#priv-backdrop").addEventListener("click", closePrivateChat);
+
+// private send
+qs("#priv-send").addEventListener("click", sendPrivateMsg);
+qs("#priv-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendPrivateMsg(); });
+
+function sendPrivateMsg() {
+  const input = qs("#priv-input");
+  const content = input.value.trim();
+  if (!content || !ws || ws.readyState !== WebSocket.OPEN || !openPrivateChat) return;
+  const targetNick = onlineUserMap[openPrivateChat] || `用户${openPrivateChat}`;
+  ws.send(JSON.stringify({ content: `@${targetNick} ${content}` }));
+  input.value = "";
+}
+
+// ════════════════════════  Public send ════════════════════════
+qs("#btn-send").addEventListener("click", sendPublicMsg);
+qs("#msg-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendPublicMsg(); });
+
+function sendPublicMsg() {
+  const input = qs("#msg-input");
+  const content = input.value.trim();
+  if (!content || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (currentGroupId) {
+    ws.send(JSON.stringify({ content, group_id: currentGroupId }));
+  } else {
+    ws.send(JSON.stringify({ content }));
+  }
+  input.value = "";
+}
+
+// ════════════════════════  Online users ════════════════════════
+function updateOnlineList(onlineUsers) {
+  onlineUserIds = new Set((onlineUsers || []).map(u => u.id));
+  onlineUserMap = {};
+  onlineUsers.forEach(u => { onlineUserMap[u.id] = u.nickname; });
+
+  const list = qs("#online-users"); list.innerHTML = "";
+  const items = allUsers.length ? allUsers : onlineUsers;
+  if (!items || items.length === 0) {
+    list.innerHTML = "<li style='color:#999;font-size:12px;padding:14px;'>暂无其他用户</li>"; return;
+  }
+  // ensure self is in the list
+  const selfInList = items.find(u => u.id === userId);
+  const all = selfInList ? items : [{id: userId, nickname}, ...items];
+
+  all.forEach(({id: uid, nickname: nick}) => {
+    onlineUserMap[uid] = nick;
+    const li = document.createElement("li");
+    li.dataset.uid = uid;
+    const isOnline = onlineUserIds.has(uid);
+    const dotClass = isOnline ? "dot dot-online" : "dot dot-offline";
+    const badge = unreadCounts[uid] ? `<span class="badge">${unreadCounts[uid]}</span>` : "";
+    const label = uid === userId ? nick + " (我)" : nick;
+    const status = isOnline ? "" : "离线";
+    li.innerHTML = `<span class="${dotClass}"></span> ${label} <span style="font-size:11px;color:#999">${status}</span>${badge}`;
+    if (uid !== userId) {
+      li.addEventListener("click", () => showPrivateChatDialog(uid));
+      li.style.cursor = "pointer";
+    }
+    list.appendChild(li);
+  });
+}
+
+// ════════════════════════  System ════════════════════════
+function handleSystem(data) {
+  if (!data.messages) {
+    if (data.message) {
+      const el = document.createElement("div"); el.className = "msg system";
+      el.textContent = data.message; qs("#messages").appendChild(el);
+      qs("#messages").scrollTop = qs("#messages").scrollHeight;
+    }
+    return;
+  }
+  if (data.type === "unread") {
+    // group offline private messages by sender, store + update badges
+    const bySender = {};
+    data.messages.forEach(m => {
+      const sender = m.sender_id;
+      if (!bySender[sender]) bySender[sender] = { nickname: m.sender_nickname, msgs: [] };
+      bySender[sender].msgs.push(m);
+    });
+    Object.entries(bySender).forEach(([sid, {nickname, msgs}]) => {
+      const pid = parseInt(sid);
+      if (!privateMessages[pid]) privateMessages[pid] = [];
+      privateMessages[pid].push(...msgs);
+      unreadCounts[pid] = (unreadCounts[pid] || 0) + msgs.length;
+      updateBadge(pid);
+    });
+    return;
+  }
+  // regular history messages (public + user's own private)
+  data.messages.forEach(m => {
+    if (m.receiver_id) {
+      const partnerId = m.sender_id === userId ? m.receiver_id : m.sender_id;
+      if (!partnerId) return;
+      if (!privateMessages[partnerId]) privateMessages[partnerId] = [];
+      privateMessages[partnerId].push(m);
+      if (openPrivateChat === partnerId) renderPrivateMessage(m);
+    } else {
+      renderPublicMessage(m);
+    }
+  });
+}
+
+function escapeHtml(s) {
+  const d = document.createElement("div"); d.textContent = s; return d.innerHTML;
+}
+
+// ════════════════════════  Groups ════════════════════════
+
+async function loadUserGroups() {
+  try {
+    const res = await fetch("/api/groups", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return;
+    userGroups = await res.json();
+    renderGroupList();
+  } catch (_) {}
+}
+
+function renderGroupList() {
+  const list = qs("#group-list"); list.innerHTML = "";
+  if (userGroups.length === 0) {
+    list.innerHTML = "<li style='color:#999;font-size:12px;padding:14px;'>暂无群组</li>";
+    return;
+  }
+  userGroups.forEach(g => {
+    const li = document.createElement("li");
+    li.dataset.gid = g.id;
+    li.textContent = "📁 " + g.name;
+    if (currentGroupId === g.id) li.classList.add("active");
+    li.addEventListener("click", () => switchToGroup(g.id, g.name));
+    list.appendChild(li);
+  });
+}
+
+async function switchToGroup(groupId, groupName) {
+  currentGroupId = groupId;
+  // re-render group list to highlight active
+  renderGroupList();
+  // update header
+  qs("#chat-title").textContent = `💬 ${groupName}`;
+  qs("#btn-back-public").style.display = "";
+  // clear message area
+  qs("#messages").innerHTML = "";
+  // update input placeholder
+  qs("#msg-input").placeholder = `发送消息到群「${groupName}」...`;
+  // fetch group messages
+  if (!groupMessages[groupId]) groupMessages[groupId] = [];
+  try {
+    const res = await fetch(`/api/groups/${groupId}/messages?limit=50`, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.ok) {
+      const msgs = await res.json();
+      groupMessages[groupId] = msgs;
+      msgs.forEach(m => renderGroupMessage(m));
+    }
+  } catch (_) {}
+}
+
+function switchToPublic() {
+  currentGroupId = null;
+  renderGroupList();
+  qs("#chat-title").textContent = "💬 基于WebSocket+JWT的实时聊天室系统";
+  qs("#btn-back-public").style.display = "none";
+  qs("#messages").innerHTML = "";
+  qs("#msg-input").placeholder = "输入公聊消息...";
+  // re-fetch public history
+  fetchHistory();
+}
+
+async function fetchHistory() {
+  try {
+    const res = await fetch("/api/messages/history?limit=50", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return;
+    const msgs = await res.json();
+    qs("#messages").innerHTML = "";
+    msgs.forEach(m => {
+      if (m.receiver_id) {
+        const partnerId = m.sender_id === userId ? m.receiver_id : m.sender_id;
+        if (!partnerId) return;
+        if (!privateMessages[partnerId]) privateMessages[partnerId] = [];
+        privateMessages[partnerId].push(m);
+      } else {
+        renderPublicMessage(m);
+      }
+    });
+  } catch (_) {}
+}
+
+function renderGroupMessage(data) {
+  const container = qs("#messages");
+  const el = document.createElement("div");
+  const isSelf = data.sender_id === userId;
+  const ts = data.created_at ? new Date(data.created_at).toLocaleTimeString("zh-CN", { hour:"2-digit", minute:"2-digit" }) : "";
+  el.className = "msg public" + (isSelf ? " self" : "");
+  const senderName = onlineUserMap[data.sender_id] || data.sender_nickname || `用户${data.sender_id}`;
+  el.innerHTML = `<span class="sender">${isSelf ? "我" : senderName}</span> ${escapeHtml(data.content)} <span class="time">${ts}</span>`;
+  container.appendChild(el);
+  container.scrollTop = container.scrollHeight;
+}
+
+function handleGroupMessage(data) {
+  const gid = data.group_id;
+  if (!gid) return;
+  if (!groupMessages[gid]) groupMessages[gid] = [];
+  groupMessages[gid].push(data);
+  if (currentGroupId === gid) {
+    renderGroupMessage(data);
+  }
+}
+
+// ════════════════════════  Back to public ════════════════════════
+qs("#btn-back-public").addEventListener("click", switchToPublic);
+
+// ════════════════════════  Create Group ════════════════════════
+qs("#btn-create-group").addEventListener("click", () => {
+  qs("#group-name-input").value = "";
+  qs("#create-group-modal").classList.add("active");
+});
+qs("#btn-create-group-cancel").addEventListener("click", () => {
+  qs("#create-group-modal").classList.remove("active");
+});
+qs("#btn-create-group-confirm").addEventListener("click", async () => {
+  const name = qs("#group-name-input").value.trim();
+  if (!name) return;
+  try {
+    const res = await fetch("/api/groups", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || "创建失败");
+    }
+    qs("#create-group-modal").classList.remove("active");
+    await loadUserGroups();
+  } catch (err) { alert(err.message); }
+});
+
+// ════════════════════════  Join Group ════════════════════════
+qs("#btn-join-group").addEventListener("click", () => {
+  qs("#group-id-input").value = "";
+  qs("#join-group-modal").classList.add("active");
+});
+qs("#btn-join-group-cancel").addEventListener("click", () => {
+  qs("#join-group-modal").classList.remove("active");
+});
+qs("#btn-join-group-confirm").addEventListener("click", async () => {
+  const gid = parseInt(qs("#group-id-input").value);
+  if (!gid || gid < 1) return;
+  try {
+    const res = await fetch(`/api/groups/${gid}/join`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error("加入失败，请检查群组 ID");
+    qs("#join-group-modal").classList.remove("active");
+    await loadUserGroups();
+  } catch (err) { alert(err.message); }
+});
+
+// ════════════════════════  Search ════════════════════════
+qs("#btn-search").addEventListener("click", async () => {
+  // populate sender dropdown
+  const sel = qs("#search-sender");
+  if (sel.options.length <= 1) {
+    try {
+      const res = await fetch("/api/users/all", { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const users = await res.json();
+        users.forEach(u => {
+          const opt = document.createElement("option");
+          opt.value = u.id; opt.textContent = u.nickname;
+          sel.appendChild(opt);
+        });
+      }
+    } catch (_) {}
+  }
+  qs("#search-modal").classList.add("active");
+});
+qs("#btn-search-close").addEventListener("click", () => {
+  qs("#search-modal").classList.remove("active"); qs("#search-results").innerHTML = "";
+});
+
+qs("#btn-search-exec").addEventListener("click", async () => {
+  const results = qs("#search-results"); results.innerHTML = "<p style='color:#999'>搜索中…</p>";
+  const params = new URLSearchParams();
+  const kw = qs("#search-keyword").value.trim();
+  const senderId = qs("#search-sender").value;
+  const start = qs("#search-start").value;
+  const end = qs("#search-end").value;
+  if (kw) params.set("keyword", kw);
+  if (senderId) params.set("sender_id", senderId);
+  if (start) params.set("start_time", start);
+  if (end) params.set("end_time", end);
+  try {
+    const res = await fetch(`/api/messages/search?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error("查询失败");
+    const msgs = await res.json();
+    if (msgs.length === 0) { results.innerHTML = "<p style='color:#999'>无匹配记录</p>"; return; }
+    results.innerHTML = msgs.map(m => {
+      const sender = onlineUserMap[m.sender_id] || m.sender_nickname || `用户${m.sender_id}`;
+      const tag = m.group_id ? "群聊" : (m.receiver_id ? "私聊" : "公聊");
+      const ts = new Date(m.created_at).toLocaleString("zh-CN");
+      return `<div class="item"><strong>[${tag}]</strong> ${sender}: ${escapeHtml(m.content)} <span style='color:#999;font-size:11px'>${ts}</span></div>`;
+    }).join("");
+  } catch (err) { results.innerHTML = `<p style='color:#d93025'>${err.message}</p>`; }
+});
+
+// ════════════════════════  Auto-login ════════════════════════
+if (token) { enterChat().catch(() => logout()); }
+</script>
+</body>
+</html>
