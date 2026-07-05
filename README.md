@@ -50,6 +50,19 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 > 可选：复制 `.env.example` 为 `.env` 并自定义 `SECRET_KEY` 和 `CORS_ORIGINS`。
 
+### Docker 部署
+
+```bash
+# 构建并启动
+docker compose up -d
+
+# 查看日志
+docker compose logs -f
+
+# 停止
+docker compose down
+```
+
 ## 压力测试
 
 ```bash
